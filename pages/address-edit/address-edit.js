@@ -77,11 +77,26 @@ Page({
       isDefault: f.isDefault
     }
 
+    let res
     if (this.data.id) {
       addr.id = this.data.id
-      address.updateAddress(addr)
+      res = address.updateAddress(addr)
     } else {
-      address.addAddress(addr)
+      res = address.addAddress(addr)
+    }
+
+    // 远端模式返回 Promise：失败时不要假装保存成功
+    if (res && typeof res.then === 'function') {
+      wx.showLoading({ title: '保存中' })
+      res.then(() => {
+        wx.hideLoading()
+        wx.showToast({ title: '保存成功', icon: 'success' })
+        setTimeout(() => wx.navigateBack(), 600)
+      }).catch(() => {
+        wx.hideLoading()
+        wx.showToast({ title: '保存失败，请重试', icon: 'none' })
+      })
+      return
     }
 
     wx.showToast({ title: '保存成功', icon: 'success' })

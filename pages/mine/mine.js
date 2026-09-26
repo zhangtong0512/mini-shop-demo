@@ -9,6 +9,7 @@ const notification = require('../../utils/notification')
 const distribution = require('../../utils/distribution')
 const groupBuy = require('../../utils/group-buy')
 const store = require('../../utils/store')
+const cache = require('../../utils/cache')
 
 Page({
   data: {
@@ -29,6 +30,15 @@ Page({
   },
 
   onShow() {
+    // 先按现有缓存渲染一帧（mock 模式下数据本就在本地，行为与改造前一致）
+    this.loadCounts()
+    // 远端模式：预取（登录/购物车/券/订单）完成后刷新一次计数
+    if (!cache.isReady()) {
+      cache.ready().then(() => this.loadCounts()).catch(() => null)
+    }
+  },
+
+  loadCounts() {
     // 登录态 + 各状态订单数量 + 头部统计 + 购物车角标
     const u = user.getUserInfo()
     const orders = mock.getOrders()

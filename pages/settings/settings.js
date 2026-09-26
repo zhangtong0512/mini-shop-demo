@@ -1,4 +1,5 @@
 const settings = require('../../utils/settings')
+const cache = require('../../utils/cache')
 const search = require('../../utils/search')
 const cart = require('../../utils/cart')
 const address = require('../../utils/address')
@@ -57,7 +58,20 @@ Page({
       content: '将清空购物车、订单、地址、收藏、评价、优惠券、积分等全部本地数据并恢复初始示例，确定继续？',
       success: res => {
         if (res.confirm) {
+          // 远端模式下必须保住登录态与设备标识：
+          // 清掉 apiAuth 会退出登录，清掉 apiDeviceId 会让下次静默登录变成一个**全新的空账户**
+          // （后端按 deviceId 派生 openid，购物车与订单都会「消失」）
+          const keepKeys = ['apiAuth', 'apiDeviceId']
+          const kept = {}
+          keepKeys.forEach(k => {
+            const v = wx.getStorageSync(k)
+            if (v) kept[k] = v
+          })
           wx.clearStorageSync()
+          Object.keys(kept).forEach(k => wx.setStorageSync(k, kept[k]))
+          // 清掉远端缓存并重新预取（远端模式下目录/购物车/券/地址都要重新拉）
+          cache.reset()
+          cache.prefetch()
           // 与 app.js onLaunch 的初始化保持一致，新增模块（会员/通知/门店/拼团/直播/AR/分销/对比）都要补种
           cart.init()
           address.ensureSeed()

@@ -42,7 +42,12 @@ Page({
   },
 
   onSetDefault(e) {
-    address.setDefault(Number(e.currentTarget.dataset.id))
+    const res = address.setDefault(Number(e.currentTarget.dataset.id))
+    // 远端模式返回 Promise（后端「设默认」要两步：目标置 1 + 其余置 0）
+    if (res && typeof res.then === 'function') {
+      res.then(() => this.refresh()).catch(() => this.refresh())
+      return
+    }
     this.refresh()
   },
 
@@ -53,7 +58,11 @@ Page({
       content: '确定要删除该地址吗？',
       success: res => {
         if (res.confirm) {
-          address.removeAddress(id)
+          const r = address.removeAddress(id)
+          if (r && typeof r.then === 'function') {
+            r.then(() => this.refresh()).catch(() => this.refresh())
+            return
+          }
           this.refresh()
         }
       }

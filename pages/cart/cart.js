@@ -1,15 +1,26 @@
 const cart = require('../../utils/cart')
+const cache = require('../../utils/cache')
 
 Page({
   data: {
     list: [],
     allSelected: false,
     totalPrice: 0,
-    totalCount: 0
+    totalCount: 0,
+    loading: true   // 远端模式水合期间为 true；mock 模式首帧即为 false
   },
 
   onShow() {
-    this.refresh()
+    if (!cache.isReady()) this.setData({ loading: true })
+    cache.ready()
+      .then(() => {
+        this.setData({ loading: false })
+        this.refresh()
+      })
+      .catch(() => {
+        this.setData({ loading: false })
+        wx.showToast({ title: '购物车加载失败', icon: 'none' })
+      })
   },
 
   refresh() {

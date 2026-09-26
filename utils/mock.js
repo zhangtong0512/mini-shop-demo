@@ -19,6 +19,9 @@ const points = require('./points')
 const notification = require('./notification')
 const distribution = require('./distribution')
 const store = require('./store')
+const api = require('./api')
+const catalog = require('./api/catalog')
+const adapters = require('./api/adapters')
 
 const PAY_TIMEOUT_MS = config.PAY_TIMEOUT_MINUTES * 60 * 1000
 
@@ -189,24 +192,51 @@ flashConfig.forEach(f => {
 
 const ORDER_KEY = 'orderList'
 
+// ---------- 目录读取 ----------
+// remote 模式下数据源换成 utils/api/catalog.js 的缓存（异步预取、同步读），
+// 函数签名与返回值形态保持不变 —— 这是 25 个直接 require('mock') 的文件不必改的前提。
+
 function getCategories() {
+  if (api.isRemote('catalog')) {
+    const remote = catalog.getCategories()
+    if (remote && remote.length) return remote
+  }
   return categories
 }
 
 function getGoodsList() {
-  return goodsList
+  return api.isRemote('catalog') ? catalog.getList() : goodsList
 }
 
+// 轮播：remote 模式用前 3 个商品现搭（后端没有运营位接口），点击仍跳商品详情
 function getBanners() {
+  if (api.isRemote('catalog')) {
+    const list = catalog.getList()
+    return list.slice(0, 3).map((g, i) => ({
+      id: i + 1,
+      // 用合成的轮播图（picsum 种子图）而不是后端 mainImage —— 后者可能是占位域名
+      image: (g.galleryImages && g.galleryImages[0]) || g.image || '',
+      title: g.title,
+      linkType: 'goods',
+      target: g.id
+    }))
+  }
   return banners
 }
 
+// 本地 id 数字、后端 spuId 字符串都能查（详情页 URL 两种都可能出现）
 function getGoodsById(id) {
+  if (api.isRemote('catalog')) {
+    return catalog.getById(id) || catalog.getBySpuId(id)
+  }
   return goodsList.find(g => g.id === Number(id)) || null
 }
 
-// 秒杀商品列表与结束时间
+// 秒杀商品列表与结束时间（秒杀后期接入 /seckill/*，本期 remote 模式返回空 → 首页该区块自动隐藏）
 function getFlashSale() {
+  if (api.isRemote('catalog')) {
+    return { endsAt: 0, list: [] }
+  }
   return {
     endsAt: flashEndsAt,
     list: flashConfig.map(f => getGoodsById(f.id)).filter(Boolean)
@@ -240,16 +270,29 @@ function flashRemainText(endsAt, now) {
 // 热搜词：每个词都能命中 goodsList 中的商品
 const hotKeywords = ['手机', '耳机', '坚果', '面膜', '跑鞋', '背包', '智能手环', '瑜伽垫']
 
+// 热搜词
+// mock 模式用固定词表；remote 模式从实际商品标题取前两字，保证点了必能搜到结果
 function getHotKeywords() {
+  if (api.isRemote('catalog')) {
+    const out = []
+    catalog.getList().forEach(g => {
+      const w = (g.title || '').slice(0, 2)
+      if (w.length === 2 && out.indexOf(w) < 0) out.push(w)
+    })
+    return out.slice(0, 8)
+  }
   return hotKeywords
 }
 
 // 关键词搜索：匹配 标题 / 一句话卖点 / 标签，大小写不敏感
+// remote 模式仍走客户端搜索（缓存全量目录），因为后端 /product/page 的 keyword
+// 只匹配 spuName/skuName，搜不到 desc 与 tags，体验反而更差
 function searchGoods(keyword, mode) {
   const kw = (keyword || '').trim()
   if (!kw) return []
   const q = kw.toLowerCase()
-  const matched = goodsList.filter(g => {
+  const src = api.isRemote('catalog') ? catalog.getList() : goodsList
+  const matched = src.filter(g => {
     return (
       g.title.toLowerCase().indexOf(q) > -1 ||
       (g.desc || '').toLowerCase().indexOf(q) > -1 ||
@@ -349,7 +392,9 @@ function getOrderById(id) {
 }
 
 // 首次启动时预置两条示例订单，让订单页不至于空
+// remote 模式下订单以后端为准，不再预置本地示例单（否则会混进订单列表）
 function ensureSeedOrders() {
+  if (api.isRemote('order')) return
   if (getOrders().length) return
   const g1 = goodsList[0]
   const g2 = goodsList[4]
@@ -564,7 +609,7 @@ function shipOrder(id) {
   let shipped = null
   const list = getOrders().map(o => {
     if (o.id === id && o.status === 2) {
-      const next = Object.assign({}, o, { status: 3, shipTime: formatTime(new Date()) })
+      const next = markOverride(Object.assign({}, o, { status: 3, shipTime: formatTime(new Date()) }), o)
       if (o.deliveryMode === 'selfPickup') {
         next.pickupCode = String(1000 + (o.id % 9000))
       }
@@ -605,6 +650,9 @@ function confirmOrder(id) {
 }
 
 function deleteOrder(id) {
+  const target = getOrderById(id)
+  // 镜像订单：后端没有删除接口，记入隐藏表，免得下次刷新又出现
+  if (target && target._mirrored) hideOrder(Number(id))
   wx.setStorageSync(
     ORDER_KEY,
     getOrders().filter(o => o.id !== id)
@@ -615,7 +663,7 @@ function deleteOrder(id) {
 function setOrderStatus(id, status) {
   wx.setStorageSync(ORDER_KEY, getOrders().map(o => {
     if (o.id === id) {
-      const next = Object.assign({}, o, { status })
+      const next = markOverride(Object.assign({}, o, { status }), o)
       if (status === 6 && o.status !== 6 && !o.preAfterSaleStatus) {
         next.preAfterSaleStatus = o.status
       }
@@ -669,12 +717,12 @@ function applyRefund(id, reason) {
   let applied = null
   const list = getOrders().map(o => {
     if (o.id === id && (o.status === 2 || o.status === 3)) {
-      const next = Object.assign({}, o, {
+      const next = markOverride(Object.assign({}, o, {
         status: 6,
         refundReason: reason || '',
         applyRefundTime: now,
         refundFrom: o.status
-      })
+      }), o)
       if (next.stockDeducted) {
         restoreStock(o.items, o.storeId)
         next.stockDeducted = false
@@ -698,12 +746,14 @@ function revertRefund(id, notifyTitle, notifyContent) {
   let reverted = null
   const list = getOrders().map(o => {
     if (o.id === id && o.status === 6 && o.refundFrom) {
+      // 撤销/驳回：本地状态回到售后前的状态，与服务端一致，因此**清除**状态锁
       const next = Object.assign({}, o, {
         status: o.refundFrom,
         refundReason: '',
         applyRefundTime: '',
         refundFrom: 0,
-        refundTime: ''
+        refundTime: '',
+        _localStatusOverride: false
       })
       changed = true
       reverted = next
@@ -734,10 +784,10 @@ function agreeRefund(id) {
   let refunded = null
   const list = getOrders().map(o => {
     if (o.id === id && o.status === 6) {
-      const next = Object.assign({}, o, {
+      const next = markOverride(Object.assign({}, o, {
         status: 7,
         refundTime: now
-      })
+      }), o)
       if (next.pointsUsed) points.addPoints(next.pointsUsed, '订单 ' + o.orderNo + ' 退款退回')
       changed = true
       refunded = next
@@ -756,6 +806,71 @@ function agreeRefund(id) {
   return changed
 }
 
+// ---------- 订单镜像（remote 模式） ----------
+// remote 模式下订单以后端为准，但本地专有能力（售后/评价/物流/积分抵扣）都是
+// 读写本地 orderList 的，所以服务端订单一律**镜像**写入本地，让这些功能照常工作。
+// 写入点全部在 utils/api/order.js，页面不直接调这里。
+
+const HIDDEN_KEY = 'orderHiddenIds'
+
+function getHiddenIds() {
+  return wx.getStorageSync(HIDDEN_KEY) || []
+}
+
+// 本地演示发起的状态变更：镜像订单必须打标记，
+// 否则下次刷新时服务端状态会把本地演示状态覆盖回去（售后中 → 变回待发货）
+function markOverride(next, prev) {
+  return prev && prev._mirrored ? Object.assign({}, next, { _localStatusOverride: true }) : next
+}
+
+function getOrderByNo(orderNo) {
+  return getOrders().find(o => o.orderNo === orderNo) || null
+}
+
+// 合并写入一条镜像订单（合并规则见 utils/api/adapters.js 的 mergeMirror）
+function upsertOrder(record) {
+  if (!record) return null
+  const list = getOrders()
+  let idx = -1
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].id === record.id || (record.orderNo && list[i].orderNo === record.orderNo)) {
+      idx = i
+      break
+    }
+  }
+  if (idx < 0) {
+    list.unshift(record)
+    wx.setStorageSync(ORDER_KEY, list)
+    return record
+  }
+  const merged = adapters.mergeMirror(list[idx], record)
+  list[idx] = merged
+  wx.setStorageSync(ORDER_KEY, list)
+  return merged
+}
+
+// 镜像订单列表：排除本地下单（拼团等 _local:true）与本地已删除的
+function readMirroredOrders() {
+  const hidden = getHiddenIds()
+  return getOrders().filter(o => !o._local && hidden.indexOf(o.id) < 0)
+}
+
+// 本地删除（后端没有删除接口）：记入隐藏表，避免下次刷新又冒出来
+function hideOrder(id) {
+  const hidden = getHiddenIds()
+  if (hidden.indexOf(id) < 0) {
+    hidden.push(id)
+    wx.setStorageSync(HIDDEN_KEY, hidden)
+  }
+}
+
+// 手动设置/清除本地状态锁（排障用）
+function setLocalStatusOverride(id, on) {
+  wx.setStorageSync(ORDER_KEY, getOrders().map(o => (
+    o.id === Number(id) ? Object.assign({}, o, { _localStatusOverride: on !== false }) : o
+  )))
+}
+
 // ---------- 订单筛选 ----------
 // key：'all' 全部 / 'refund' 退款售后(6|7) / 数字状态；kw：订单号或商品名（大小写不敏感），与状态 AND
 function filterOrders(orders, key, kw) {
@@ -771,7 +886,12 @@ function filterOrders(orders, key, kw) {
   if (!q) return list
   return list.filter(o => {
     if ((o.orderNo || '').toLowerCase().indexOf(q) > -1) return true
-    return (o.items || []).some(it => (it.title || '').toLowerCase().indexOf(q) > -1)
+    // spuName 是镜像订单才有的字段：后端下单项只带 skuName（如「A1 曜石黑 128G」），
+    // 搜 SPU 名（如「智能手机」）时靠它命中
+    return (o.items || []).some(it =>
+      (it.title || '').toLowerCase().indexOf(q) > -1 ||
+      (it.spuName || '').toLowerCase().indexOf(q) > -1
+    )
   })
 }
 
@@ -859,6 +979,12 @@ module.exports = {
   filterByPrice,
   getOrders,
   getOrderById,
+  getOrderByNo,
+  upsertOrder,
+  readMirroredOrders,
+  hideOrder,
+  getHiddenIds,
+  setLocalStatusOverride,
   ensureSeedOrders,
   checkStock,
   createOrder,

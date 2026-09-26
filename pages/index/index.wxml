@@ -124,8 +124,14 @@
     />
   </view>
 
-  <view class="empty" wx:if="{{goodsList.length == 0}}">
+  <!-- 远端模式预取期间的加载态（mock 模式首帧 loading 即为 false，不会出现） -->
+  <view class="empty" wx:if="{{loading}}">
+    <view class="empty-icon">⏳</view>
+    <view class="empty-text">加载中…</view>
+  </view>
+
+  <view class="empty" wx:if="{{!loading && goodsList.length == 0}}">
     <view class="empty-icon">🛍️</view>
-    <view class="empty-text">没有找到相关商品</view>
+    <view class="empty-text">{{loadError ? '网络异常，请下拉重试' : '没有找到相关商品'}}</view>
   </view>
 </view>

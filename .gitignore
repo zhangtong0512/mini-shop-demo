@@ -9,6 +9,8 @@ npm-debug.log*
 
 # 微信支付商户配置（含 AppSecret、商户私钥等敏感信息，勿提交）
 server/config.json
+# 存根网关的微信登录凭据（含 AppSecret，勿提交；模板见 server/gateway/config.js 注释）
+server/gateway-config.json
 server/*.pem
 server/*.key
 server/*.p12

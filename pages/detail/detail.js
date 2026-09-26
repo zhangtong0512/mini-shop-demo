@@ -7,10 +7,13 @@ const user = require('../../utils/user')
 const ar = require('../../utils/ar')
 const compare = require('../../utils/compare')
 const distribution = require('../../utils/distribution')
+const cache = require('../../utils/cache')
 
 Page({
   data: {
     goods: null,
+    loading: true,      // 远端模式预取期间为 true；mock 模式首帧即为 false
+    loadError: false,
     count: 1,
     galleryCurrent: 0,
     isFav: false,
@@ -34,9 +37,23 @@ Page({
   },
 
   onLoad(options) {
+    this._opts = options || {}
     // 分销推广位：分销员的分享链接带 agentId，记住它，下单支付后据此结算佣金
     if (options && options.agentId) distribution.setPendingAgent(options.agentId)
 
+    // 预取门：远端模式等目录预取完成（否则 goods 会是空的）；mock 模式立即 resolve
+    if (!cache.isReady()) this.setData({ loading: true })
+    cache.ready()
+      .then(() => {
+        this.setData({ loading: false, loadError: false })
+        this.buildDetail()
+      })
+      .catch(() => this.setData({ loading: false, loadError: true }))
+  },
+
+  // 原本的 onLoad 正文（改为预取完成后执行）
+  buildDetail() {
+    const options = this._opts || {}
     const goods = mock.getGoodsById(options.id)
     const rating = review.getGoodsRating(options.id)
     const round = Math.round(rating.avg)

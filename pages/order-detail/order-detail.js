@@ -4,6 +4,9 @@ const pay = require('../../utils/pay')
 const review = require('../../utils/review')
 const afterSale = require('../../utils/after-sale')
 const groupBuy = require('../../utils/group-buy')
+const api = require('../../utils/api')
+const orderApi = require('../../utils/api/order')
+const cache = require('../../utils/cache')
 
 const STATUS_META = {
   1: { icon: '💰', title: '等待付款', sub: '订单提交成功，请尽快完成支付' },
@@ -37,11 +40,14 @@ Page({
 
   onLoad(options) {
     this.id = Number(options.id)
-    this.refresh()
+    // 预取门（mock 模式立即 resolve）
+    cache.ready()
+      .then(() => this.refresh())
+      .catch(() => wx.showToast({ title: '订单加载失败，请稍后重试', icon: 'none' }))
   },
 
   onShow() {
-    this.refresh()
+    if (cache.isReady()) this.refresh()
   },
 
   onUnload() {
@@ -53,7 +59,19 @@ Page({
   },
 
   refresh() {
-    mock.cancelExpiredOrders()
+    // 超时关单：远端模式返回 0（关单是后端 MQ + 定时任务的职责）
+    orderApi.expireLocal()
+    // 远端模式：先从服务端拉一次最新状态（镜像订单可能落后），再渲染
+    const local = mock.getOrderById(this.id)
+    if (api.isRemote('order') && local && local.orderNo) {
+      return orderApi.getOrderDetail(local.orderNo)
+        .then(() => this.render())
+        .catch(() => this.render())
+    }
+    this.render()
+  },
+
+  render() {
     const order = mock.getOrderById(this.id)
     if (!order) {
       this.clearTimer()
@@ -100,7 +118,16 @@ Page({
         }
         const remain = mock.remainText(o)
         if (!remain) {
-          // 已超时，触发自动取消并刷新
+          // 倒计时归零：远端模式下关单由后端完成，这里只同步一次状态（加锁避免每秒重复请求）
+          if (api.isRemote('order')) {
+            if (this._expiredSyncing || !o.orderNo) return
+            this._expiredSyncing = true
+            orderApi.getOrderDetail(o.orderNo)
+              .then(() => { this._expiredSyncing = false; this.refresh() })
+              .catch(() => { this._expiredSyncing = false; this.refresh() })
+            return
+          }
+          // 已超时，触发本地自动取消并刷新
           mock.cancelExpiredOrders()
           this.refresh()
           return
@@ -137,11 +164,22 @@ Page({
       title: '提示',
       content: '确定要取消该订单吗？',
       success: res => {
-        if (res.confirm) {
-          mock.cancelOrder(this.id)
-          wx.showToast({ title: '订单已取消', icon: 'none' })
-          this.refresh()
+        if (!res.confirm) return
+        // 远端模式：取消要在服务端执行（后端会释放库存与优惠券）
+        if (api.isRemote('order')) {
+          const order = this.data.order
+          if (!order) return
+          orderApi.cancelOrder(order)
+            .then(() => {
+              wx.showToast({ title: '订单已取消', icon: 'none' })
+              this.refresh()
+            })
+            .catch(() => this.refresh())
+          return
         }
+        mock.cancelOrder(this.id)
+        wx.showToast({ title: '订单已取消', icon: 'none' })
+        this.refresh()
       }
     })
   },
@@ -166,11 +204,21 @@ Page({
       title: '确认收货',
       content: '确认已收到商品吗？',
       success: res => {
-        if (res.confirm) {
-          mock.confirmOrder(this.id)
-          wx.showToast({ title: '已确认收货', icon: 'success' })
-          this.refresh()
+        if (!res.confirm) return
+        if (api.isRemote('order')) {
+          const order = this.data.order
+          if (!order) return
+          orderApi.confirmOrder(order)
+            .then(() => {
+              wx.showToast({ title: '已确认收货', icon: 'success' })
+              this.refresh()
+            })
+            .catch(() => this.refresh())
+          return
         }
+        mock.confirmOrder(this.id)
+        wx.showToast({ title: '已确认收货', icon: 'success' })
+        this.refresh()
       }
     })
   },

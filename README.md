@@ -121,6 +121,60 @@
 - 类型映射设置开关（订单/拼团/分销 → 订单通知，系统 → 系统通知，促销 → 促销通知），在设置页关闭后 `addNotification` 直接丢弃，不写库
 - 点通知可直达订单详情（带 `orderId`）或拼团详情（带 `groupId`）
 
+## 对接后端（API_MODE）
+
+默认 `API_MODE = 'mock'`：一切都在本地 storage，与本项目最初形态完全一致，**不需要任何后端**。
+
+改成 `'remote'` 后，**核心交易闭环**改走后端（`mall-trade` 的 `mall-web`，8080）：
+
+| 链路 | mock 模式 | remote 模式 |
+|---|---|---|
+| 登录 | 本地 `userInfo`（头像昵称登录） | `wx.login` → `POST /user/wx-login {code, deviceId}` → Bearer token（静默登录） |
+| 商品 | `utils/mock.js` 内存目录 | `/product/*` → 按 SPU 聚合进缓存（`utils/api/catalog.js`） |
+| 购物车 | 本地 `cartList` | 服务端购物车（乐观本地 + 后台同步） |
+| 下单 / 支付 | 本地建单 + 模拟支付 | `POST /order/create`（带幂等键）→ `POST /pay/mock-callback/{paymentNo}` → 轮询订单状态 |
+| 订单 | 本地 `orderList` | `/order/*`，结果**镜像**回本地 `orderList` |
+| 地址 / 优惠券 | 本地 storage | `/user/address`、`/coupon/*` |
+| 积分/会员/评价/售后/物流/秒杀/拼团/分销/直播/AR/门店/对比 | 本地 | **仍是本地**（见下方「降级说明」） |
+
+### 本机怎么跑（不用真后端）
+
+```bash
+node server/gateway.js            # 零依赖存根网关，监听 8080，与 mall-web 同路径同信封
+# 然后在开发者工具里把 utils/config.js 的 API_MODE 改成 'remote' 重新编译
+```
+
+存根网关按 `mall-web` 的真实契约实现（`server/gateway/`），种子数据逐字抄自 `mall-trade/sql/05-data-init.sql`，
+连「下单响应带 paymentNo、详情响应不带」「重复幂等键返回 500」这类细节都照抄。切真后端**只改 `API_BASE_URL` 的 host**。
+
+- 端口 8080 与 `mall-web` 一致；与 `server/index.js`（微信支付 v3 那个 3000 端口服务）互不相干，独立进程
+- 种子账号 `u1/123456`、`admin/admin123`；微信登录在未配凭据时按 `deviceId` 派生 openid
+- `node server/gateway.js --async 0` 让订单状态**同步**推进（测试用）；`--long-as-string` 让长整数按字符串下发
+
+### 降级说明（后端没有的能力）
+
+按「后端不支持的就继续本地演示」处理，不隐藏入口，但金额上会对齐服务端：
+
+- **积分抵扣 / 会员折扣**：本地演示可用，但 remote 模式**不计入结算金额**（结算页有黄条提示），
+  否则会出现「预览 ¥X、实付 ¥Y」
+- **运费**：后端无运费概念，remote 模式强制 0（自提免运费逻辑仍是本地）
+- **售后/退款**（整单与按商品）、**评价**、**物流**：后端没有用户侧接口，仍由本地逻辑作用于**镜像订单**
+- **秒杀/闪购**：本期未接，remote 模式秒杀区块自动隐藏
+- **拼团/分销/直播/AR/门店/对比/通知**：仍是本地。它们创建的本地订单带 `_local:true`，不会混进后端订单 tab
+- **领券中心**：后端没有「券模板列表」接口，remote 模式用硬编码的种子券 5001/5002
+
+逐接口的字段级契约见 [`docs/CONTRACT.md`](docs/CONTRACT.md)。
+
+### 已知问题与验证边界
+
+- **已验证**：前端对存根网关**真跑通**——`node test-gateway.js` 63 项断言（登录/商品/购物车/下单/支付/发货/确认收货/幂等/鉴权/deviceId 稳定性）；`mall-trade/scripts/e2e-verify.sh` 也能整条跑通（`BASE=http://127.0.0.1:18080 bash scripts/e2e-verify.sh`）
+- **未验证**：真 Java 后端**没在本机跑过**（无 MySQL/Redis/Nacos/RocketMQ、无 Docker）。后端的 `/user/wx-login` 只做了**编译验证**（`mvn -pl mall-api,mall-user-service,mall-web -am compile` 通过），`code2session` 调用、Redis token、并发建号都未运行验证
+- **存根网关是对 mall-web 的解读**，任何偏差都是潜在问题 → 用 `docs/CONTRACT.md` 逐字段对照
+- **WXML/WXSS 无编译闸门**（本机未运行开发者工具），本次 WXML 只做了增量 `wx:if`，需在 IDE 里复核
+- `POST /pay/mock-callback/{paymentNo}` 在后端是**公开无鉴权**接口（知道 paymentNo 就能把订单置为已支付）——Demo 限定
+- `DELETE /user/address/{id}` 后端**不校验归属**，任何登录用户可按 id 删任意地址
+- Windows 下 `bash` 调 `curl.exe` 传中文参数会经 ANSI 代码页转换而乱码（环境问题，Linux 下正常）
+
 ## 运行方式
 
 1. 安装[微信开发者工具](https://developers.weixin.qq.com/miniprogram/dev/devtools/download.html)（稳定版即可）
@@ -243,7 +297,7 @@ mini-shop-demo/
 
 ## 测试说明
 
-逻辑层使用 Node 自带 test runner 验证（零依赖），当前 **132 项全部通过**，覆盖秒杀价格、积分签到与抵扣、退款状态机、订单筛选、物流生成，以及本轮的断点打通：**通知事件化（订单生命周期 / 退款 / 开关门控）、分销闭环（申请审核 / 佣金逐项计算与幂等 / 提现审核）、拼团下单（订单字段 / 订单号回写 / 成团与流局）、门店（分仓库存校验扣减回补 / 自提扣门店仓不影响总仓 / 提货码）**。
+逻辑层使用 Node 自带 test runner 验证（零依赖），当前 **176 项全部通过**，覆盖秒杀价格、积分签到与抵扣、退款状态机、订单筛选、物流生成，以及：**通知事件化、分销闭环、拼团下单、门店分仓库存**；对接后端后新增的一批覆盖**适配层契约**——订单状态双向映射、spec JSON ↔ skuKey、扁平 SKU 聚合成 SPU、订单镜像的合并保护与本地状态锁、无损 JSON 解析（雪花 id 精度）、请求层的 401 静默重登与重试语义、deviceId 稳定性。
 
 ```bash
 cd mini-shop-demo
@@ -256,7 +310,14 @@ node --test test-logic.js
 node test-e2e.js
 ```
 
-改逻辑后建议先跑这两个脚本，再在微信开发者工具中编译验证页面。
+对接后端（`API_MODE='remote'`）另有一个**存根网关的端到端验证**：脚本会自己起 `server/gateway.js` 子进程，按 `mall-trade/scripts/e2e-verify.sh` 的顺序把后端链路真跑一遍（63 项断言），包括长整数精度、幂等键、401 形状、支付后轮询、管理端发货、`/user/wx-login` 的 deviceId 稳定性：
+
+```bash
+node test-gateway.js
+```
+
+改逻辑后建议先跑这三个脚本，再在微信开发者工具中编译验证页面。
+（三个脚本都不需要后端：第三个自带存根网关。）
 
 ## 登录说明
 

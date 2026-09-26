@@ -95,9 +95,14 @@
         <text class="arrow">›</text>
       </view>
     </view>
-    <view class="summary-row" wx:if="{{memberDiscount < 1}}">
+    <view class="summary-row" wx:if="{{!remoteMode && memberDiscount < 1}}">
       <text>会员折扣 ({{memberLevelName}})</text>
       <text class="value on">-¥{{memberDiscountAmount}}</text>
+    </view>
+    <!-- 远端模式：后端没有运费/积分/会员折扣，这几项只作本地演示，不计入结算金额
+         （结算金额与服务端 payAmount 对齐，避免出现「预览 ¥X、实付 ¥Y」） -->
+    <view class="summary-row" wx:if="{{remoteMode}}" style="background:#FFF8E6;">
+      <text style="color:#B8860B;font-size:24rpx;">运费 / 积分抵扣 / 会员折扣为本地演示，不计入后端结算金额</text>
     </view>
     <view class="summary-row">
       <text>配送方式</text>

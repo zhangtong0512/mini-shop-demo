@@ -1,6 +1,7 @@
 const mock = require('../../utils/mock')
 const live = require('../../utils/live')
 const distribution = require('../../utils/distribution')
+const cache = require('../../utils/cache')
 
 Page({
   data: {
@@ -18,7 +19,9 @@ Page({
     priceMax: Infinity,
     hasLivingLive: false,
     livingLiveTitle: '',
-    livingLiveId: 0
+    livingLiveId: 0,
+    loading: true,      // 远端模式预取期间为 true；mock 模式首帧即为 false
+    loadError: false
   },
 
   onLoad(options) {
@@ -26,7 +29,14 @@ Page({
     if (options && options.agentId && distribution.setPendingAgent(options.agentId)) {
       wx.showToast({ title: '已进入好友推荐', icon: 'none' })
     }
-    this.loadData()
+    // 预取门：远端模式等目录/购物车等预取完成；mock 模式 ready() 立即 resolve，行为与改造前一致
+    if (!cache.isReady()) this.setData({ loading: true })
+    cache.ready()
+      .then(() => {
+        this.setData({ loading: false, loadError: false })
+        this.loadData()
+      })
+      .catch(() => this.setData({ loading: false, loadError: true }))
   },
 
   onHide() {
@@ -63,8 +73,14 @@ Page({
   },
 
   onPullDownRefresh() {
-    this.loadData()
-    wx.stopPullDownRefresh()
+    // 改造前这里是「loadData() 后立刻 stopPullDownRefresh()」，同步数据下没问题；
+    // 远端模式下必须等预取/加载回来再收起，否则刷新态会在数据到达前就结束
+    cache.ready()
+      .then(() => {
+        this.loadData()
+        wx.stopPullDownRefresh()
+      })
+      .catch(() => wx.stopPullDownRefresh())
   },
 
   // 秒杀倒计时：每秒刷新，页面隐藏/卸载时停止

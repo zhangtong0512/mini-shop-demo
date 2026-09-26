@@ -48,12 +48,20 @@ Page({
 
   onReceive(e) {
     const c = coupon.receiveCoupon(e.currentTarget.dataset.tid)
-    if (!c) {
-      wx.showToast({ title: '该券已领取过了', icon: 'none' })
+    const done = coupon => {
+      if (!coupon) {
+        wx.showToast({ title: '该券已领取过了', icon: 'none' })
+        return
+      }
+      wx.showToast({ title: '领取成功', icon: 'success' })
+      this.refresh()
+    }
+    // 远端模式返回 Promise（领取走 POST /coupon/claim/{couponId}）
+    if (c && typeof c.then === 'function') {
+      c.then(done).catch(() => null)
       return
     }
-    wx.showToast({ title: '领取成功', icon: 'success' })
-    this.refresh()
+    done(c)
   },
 
   // 选择模式：点选一张未使用券回传（沿用地址选择的事件通道模式）
